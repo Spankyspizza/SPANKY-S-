@@ -3290,10 +3290,12 @@ function pfRerender() { const el = $('#pf'); if (el) el.innerHTML = pForm(); }
 const MESES_C = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'set', 'oct', 'nov', 'dic'];
 const MESES_L = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Setiembre', 'Octubre', 'Noviembre', 'Diciembre'];
 const DIAS_L = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const DIAS_PL = ['domingos', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábados'];
+const gfDow = ts => new Date(ts).getDay();
 const gfMes = ts => { const d = new Date(ts); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
 const gfDia = ts => { const d = new Date(ts); return gfMes(ts) + '-' + String(d.getDate()).padStart(2, '0'); };
 const gfHoraTxt = h => (h % 12 || 12) + (h < 12 ? ' a. m.' : ' p. m.');
-function gfState() { return S.gf || (S.gf = {meses: 12, mes: null, dia: null, hora: null, tipo: '*', pago: '*', medida: 'monto', data: null, key: ''}); }
+function gfState() { return S.gf || (S.gf = {meses: 12, mes: null, dia: null, hora: null, dow: null, tipo: '*', pago: '*', medida: 'monto', data: null, key: ''}); }
 async function gfLoad(force) {
   const G = gfState(); const R = S.rep;
   const ids = R.suc === '*' ? S.sucursales.map(x => x.id) : [R.suc || S.suc];
@@ -3330,7 +3332,7 @@ function gfBarras(id, filas, sel, fmt, opts = {}) {
   const max = Math.max(1, ...filas.map(f => f.v)); const bw = (W - gap * (n - 1)) / n;
   const bars = filas.map((f, i) => {
     const h = Math.round((H - top - bot) * f.v / max); const x = Math.round(i * (bw + gap)); const y = H - bot - h;
-    const on = sel != null && String(sel) === String(f.k); const dim = sel != null && !on;
+    const on = opts.selSet ? opts.selSet.has(String(f.k)) : sel != null && String(sel) === String(f.k); const dim = (opts.selSet ? opts.selSet.size > 0 : sel != null) && !on;
     return `<g class="gfb" data-act="${id}" data-v="${esc(String(f.k))}" style="cursor:pointer"><title>${esc(f.title)}</title>
       <rect x="${x}" y="${top}" width="${Math.max(1, Math.round(bw))}" height="${H - top - bot}" fill="transparent"/>
       <rect x="${x}" y="${y}" width="${Math.max(1, Math.round(bw))}" height="${Math.max(f.v ? 2 : 0, h)}" rx="3" fill="${on ? '#5B1E8C' : dim ? '#D9C8EC' : '#8E5BC2'}"/>
@@ -3351,25 +3353,36 @@ function gfRender(cargar) {
   const base = gfBase();
   // Meses del rango
   const meses = []; { const d0 = new Date(G.data.desde); for (let i = 0; i < G.meses; i++) { const d = new Date(d0.getFullYear(), d0.getMonth() + i, 1); meses.push(gfMes(+d)); } }
-  const porHora = G.hora == null ? base : base.filter(f => new Date(f.ts).getHours() === +G.hora);
+  const porHora0 = G.hora == null ? base : base.filter(f => new Date(f.ts).getHours() === +G.hora);
+  const porHora = G.dow == null ? porHora0 : porHora0.filter(f => gfDow(f.ts) === +G.dow);
   const filasMes = meses.map(m => { const arr = porHora.filter(f => gfMes(f.ts) === m); const [y, mm] = m.split('-').map(Number); const v = gfVal(arr, G); return {k: m, l: MESES_C[mm - 1] + (mm === 1 || m === meses[0] ? ' ' + String(y).slice(2) : ''), v, title: `${MESES_L[mm - 1]} ${y}: ${fmtL(v)}`}; });
   // Días del mes elegido (o del último mes con ventas)
   const mesDias = G.mes || [...meses].reverse().find(m => base.some(f => gfMes(f.ts) === m)) || meses[meses.length - 1];
   const [yy, mmm] = mesDias.split('-').map(Number); const nd = new Date(yy, mmm, 0).getDate();
   const filasDia = Array.from({length: nd}, (_, i) => { const k = mesDias + '-' + String(i + 1).padStart(2, '0'); const arr = porHora.filter(f => gfDia(f.ts) === k); const v = gfVal(arr, G); const dw = new Date(yy, mmm - 1, i + 1).getDay(); return {k, l: String(i + 1), v, title: `${DIAS_L[dw]} ${i + 1} de ${MESES_L[mmm - 1].toLowerCase()}: ${fmtL(v)}`}; });
+  // Promedio por día de la semana (lunes a domingo) del mes elegido o de todo el rango: total de esos días ÷ cuántos de esos días tuvieron ventas.
+  const alcDow = G.mes ? porHora0.filter(f => gfMes(f.ts) === G.mes) : porHora0;
+  const filasDow = [1, 2, 3, 4, 5, 6, 0].map(dw => {
+    const arr = alcDow.filter(f => gfDow(f.ts) === dw); const nd2 = new Set(arr.map(f => gfDia(f.ts))).size;
+    let v = nd2 ? gfVal(arr, G) / nd2 : 0; v = G.medida === 'cant' ? Math.round(v * 10) / 10 : r2(v);
+    return {k: dw, l: DIAS_L[dw].slice(0, 3) + (nd2 ? ` (${nd2})` : ''), v, title: `Promedio de los ${DIAS_PL[dw]}: ${fmtL(v)} por día · ${nd2} ${nd2 === 1 ? DIAS_L[dw] : DIAS_PL[dw]} con ventas`};
+  });
   // Horas: del día elegido, o promedio por día del mes elegido / de todo el rango
-  const alcance = G.dia ? base.filter(f => gfDia(f.ts) === G.dia) : G.mes ? base.filter(f => gfMes(f.ts) === G.mes) : base;
+  const alcance0 = G.dia ? base.filter(f => gfDia(f.ts) === G.dia) : G.mes ? base.filter(f => gfMes(f.ts) === G.mes) : base;
+  const alcance = G.dow == null || G.dia ? alcance0 : alcance0.filter(f => gfDow(f.ts) === +G.dow);
   const nDias = G.dia ? 1 : Math.max(1, new Set(alcance.map(f => gfDia(f.ts))).size);
   const horasCon = alcance.map(f => new Date(f.ts).getHours());
   const h0 = Math.min(10, ...horasCon), h1 = Math.max(22, ...horasCon);
   const filasHora = []; for (let h = h0; h <= h1; h++) { const arr = alcance.filter(f => new Date(f.ts).getHours() === h); let v = gfVal(arr, G); if (!G.dia) v = G.medida === 'cant' ? Math.round(v / nDias * 10) / 10 : r2(v / nDias); filasHora.push({k: h, l: (h % 12 || 12) + (h < 12 ? 'a' : 'p'), v, title: `${gfHoraTxt(h)}: ${fmtL(v)}${G.dia ? '' : ' (promedio por día)'}`}); }
   // Selección actual
-  let selArr = base; if (G.mes) selArr = selArr.filter(f => gfMes(f.ts) === G.mes); if (G.dia) selArr = selArr.filter(f => gfDia(f.ts) === G.dia); if (G.hora != null) selArr = selArr.filter(f => new Date(f.ts).getHours() === +G.hora);
+  let selArr = base; if (G.mes) selArr = selArr.filter(f => gfMes(f.ts) === G.mes); if (G.dia) selArr = selArr.filter(f => gfDia(f.ts) === G.dia); if (G.hora != null) selArr = selArr.filter(f => new Date(f.ts).getHours() === +G.hora); if (G.dow != null && !G.dia) selArr = selArr.filter(f => gfDow(f.ts) === +G.dow);
+  const nDiasSel = Math.max(1, new Set(selArr.map(f => gfDia(f.ts))).size);
   const totSel = r2(selArr.reduce((a, f) => a + f.total, 0));
   const miga = [G.mes ? MESES_L[+G.mes.split('-')[1] - 1] + ' ' + G.mes.split('-')[0] : `Últimos ${G.meses} meses`];
   if (G.dia) { const [a, b, c] = G.dia.split('-').map(Number); miga.push(DIAS_L[new Date(a, b - 1, c).getDay()] + ' ' + c); }
+  if (G.dow != null && !G.dia) miga.push('solo ' + DIAS_PL[+G.dow]);
   if (G.hora != null) miga.push(gfHoraTxt(+G.hora));
-  const filtros = G.mes || G.dia || G.hora != null || G.tipo !== '*' || G.pago !== '*';
+  const filtros = G.mes || G.dia || G.hora != null || G.dow != null || G.tipo !== '*' || G.pago !== '*';
   const sel = (id, val, ops) => `<select class="inp" id="${id}" style="width:auto">${ops.map(([k, l]) => `<option value="${k}" ${val === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
   const mt = [...MESES_L][mmm - 1];
   box.innerHTML = `<div class="gfwrap">
@@ -3382,21 +3395,24 @@ function gfRender(cargar) {
       <button class="ghost sm" data-act="gfRecargar" title="Volver a leer las ventas">↻</button>
     </div>
     <div class="gfsum"><div><span class="mute">Viendo</span><b>${esc(miga.join(' › '))}</b>${filtros ? `<button class="ghost sm" data-act="gfLimpiar">✕ Quitar filtros</button>` : ''}</div>
-      <div class="gfk"><span><small>Total vendido</small><b>${money(totSel)}</b></span><span><small>Ventas</small><b>${selArr.length}</b></span><span><small>Promedio por venta</small><b>${money(selArr.length ? totSel / selArr.length : 0)}</b></span></div></div>
-    <div class="card gfc"><h3>Ventas por mes${G.hora != null ? ` <small>· solo ${gfHoraTxt(+G.hora)}</small>` : ''}<small class="mute"> · toque un mes</small></h3>${gfBarras('gfMes', filasMes, G.mes, fmt, {valores: true})}</div>
-    <div class="card gfc"><h3>Ventas por día · ${esc(mt)} ${yy}${G.hora != null ? ` <small>· solo ${gfHoraTxt(+G.hora)}</small>` : ''}<small class="mute"> · toque un día</small></h3>${gfBarras('gfDia', filasDia, G.dia, fmt, {cada: 1})}</div>
-    <div class="card gfc"><h3>Ventas por hora · ${G.dia ? esc(miga[1] || '') + ' de ' + esc(mt.toLowerCase()) : G.mes ? 'promedio por día de ' + esc(mt.toLowerCase()) : `promedio por día, últimos ${G.meses} meses`}<small class="mute"> · toque una hora</small></h3>${gfBarras('gfHora', filasHora, G.hora, fmt, {valores: true})}</div>
+      <div class="gfk"><span><small>Total vendido</small><b>${money(totSel)}</b></span><span><small>Ventas</small><b>${selArr.length}</b></span><span><small>Promedio por venta</small><b>${money(selArr.length ? totSel / selArr.length : 0)}</b></span><span><small>Promedio por día${G.dow != null && !G.dia ? ' (' + esc(DIAS_L[+G.dow]) + ')' : ''}</small><b>${money(totSel / nDiasSel)}</b></span></div></div>
+    <div class="card gfc"><h3>Ventas por mes${G.dow != null ? ` <small>· solo ${esc(DIAS_PL[+G.dow])}</small>` : ''}${G.hora != null ? ` <small>· solo ${gfHoraTxt(+G.hora)}</small>` : ''}<small class="mute"> · toque un mes</small></h3>${gfBarras('gfMes', filasMes, G.mes, fmt, {valores: true})}</div>
+    <div class="card gfc"><h3>Promedio por día de la semana · ${G.mes ? esc(mt) + ' ' + yy : `últimos ${G.meses} meses`}${G.hora != null ? ` <small>· solo ${gfHoraTxt(+G.hora)}</small>` : ''}<small class="mute"> · toque un día de la semana · entre paréntesis, cuántos días se promediaron</small></h3>${gfBarras('gfDow', filasDow, G.dow, fmt, {valores: true})}</div>
+    <div class="card gfc"><h3>Ventas por día · ${esc(mt)} ${yy}${G.dow != null ? ` <small>· resaltados los ${esc(DIAS_PL[+G.dow])}</small>` : ''}${G.hora != null ? ` <small>· solo ${gfHoraTxt(+G.hora)}</small>` : ''}<small class="mute"> · toque un día</small></h3>${gfBarras('gfDia', G.dow == null ? filasDia : filasDia.map(f => ({...f, v: gfVal(porHora0.filter(x => gfDia(x.ts) === f.k), G)})), G.dia, fmt, {cada: 1, selSet: G.dia ? null : G.dow != null ? new Set(filasDia.filter(f => { const [a, b, c] = f.k.split('-').map(Number); return new Date(a, b - 1, c).getDay() === +G.dow; }).map(f => f.k)) : null})}</div>
+    <div class="card gfc"><h3>Ventas por hora · ${G.dia ? esc(miga[1] || '') + ' de ' + esc(mt.toLowerCase()) : (G.dow != null ? 'promedio de los ' + esc(DIAS_PL[+G.dow]) : 'promedio por día') + (G.mes ? ' de ' + esc(mt.toLowerCase()) : `, últimos ${G.meses} meses`)}<small class="mute"> · toque una hora</small></h3>${gfBarras('gfHora', filasHora, G.hora, fmt, {valores: true})}</div>
     <p class="note">Solo ventas vigentes: no incluye anuladas ni consumo interno. Los montos incluyen servicio y exprés.</p>
   </div>`;
 }
 async function gfExcel() {
   const G = gfState(); if (!G.data?.ventas) return;
-  let arr = gfBase(); if (G.mes) arr = arr.filter(f => gfMes(f.ts) === G.mes); if (G.dia) arr = arr.filter(f => gfDia(f.ts) === G.dia); if (G.hora != null) arr = arr.filter(f => new Date(f.ts).getHours() === +G.hora);
+  let arr = gfBase(); if (G.mes) arr = arr.filter(f => gfMes(f.ts) === G.mes); if (G.dia) arr = arr.filter(f => gfDia(f.ts) === G.dia); if (G.hora != null) arr = arr.filter(f => new Date(f.ts).getHours() === +G.hora); if (G.dow != null && !G.dia) arr = arr.filter(f => gfDow(f.ts) === +G.dow);
   try {
     const XLSX = await cargarXLSX(); const wb = XLSX.utils.book_new();
     const porMes = {}, porDia = {}, porHora = {};
     arr.forEach(f => { for (const [o, k] of [[porMes, gfMes(f.ts)], [porDia, gfDia(f.ts)], [porHora, new Date(f.ts).getHours()]]) { o[k] = o[k] || {n: 0, t: 0}; o[k].n++; o[k].t = r2(o[k].t + f.total); } });
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Mes', 'Ventas', 'Total'], ...Object.entries(porMes).sort().map(([k, x]) => [k, x.n, x.t])]), 'Por mes');
+    const pdw = {}; Object.entries(porDia).forEach(([k, x]) => { const [a, b, c] = k.split('-').map(Number); const dw = new Date(a, b - 1, c).getDay(); pdw[dw] = pdw[dw] || {d: 0, n: 0, t: 0}; pdw[dw].d++; pdw[dw].n += x.n; pdw[dw].t = r2(pdw[dw].t + x.t); });
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Día de la semana', 'Días con ventas', 'Ventas', 'Total', 'Promedio por día'], ...[1, 2, 3, 4, 5, 6, 0].filter(dw => pdw[dw]).map(dw => [DIAS_L[dw], pdw[dw].d, pdw[dw].n, pdw[dw].t, r2(pdw[dw].t / pdw[dw].d)])]), 'Por día de semana');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Día', 'Ventas', 'Total'], ...Object.entries(porDia).sort().map(([k, x]) => [k, x.n, x.t])]), 'Por día');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Hora', 'Ventas', 'Total'], ...Object.entries(porHora).sort((a, b) => a[0] - b[0]).map(([k, x]) => [gfHoraTxt(+k), x.n, x.t])]), 'Por hora');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Sucursal', 'Factura', 'Fecha', 'Hora', 'Tipo de orden', 'Forma de pago', 'Cliente', 'Total'], ...arr.map(f => [sucOf(f.sucursal).nombre, f.numero, fdate(f.ts), ftime(f.ts), tipoTxt(f.tipo, f.plataforma), PAGO_L[f.pago] || f.pago, f.cliente, f.total])]), 'Ventas');
@@ -4394,9 +4410,10 @@ const ACT = {
   pfDel: t => { const rows = pRows(); const ing = rows[+t.dataset.v]; rows.splice(+t.dataset.v, 1); PD.tamanos.forEach(s => { if (PD.receta[s]) delete PD.receta[s][ing]; }); pfRerender(); },
   pfCalc: () => { const mult = S.neg.mult || NEG_DEF.mult; pRows().forEach(ing => { const base = +PD.receta.M?.[ing] || 0; if (!base || S.inv[ing]?.unidad === 'unidad') return; ['P', 'G', 'F'].forEach(s => { PD.receta[s] = PD.receta[s] || {}; PD.receta[s][ing] = Math.round(base * (+mult[s] || 1)); }); }); pfRerender(); toast('Cantidades calculadas. Revise las cajas y ajuste a su gusto.'); },
   gfMes: t => { const G = gfState(); const v = t.dataset.v; if (G.mes === v) { G.mes = null; G.dia = null; } else { G.mes = v; if (G.dia && !G.dia.startsWith(v)) G.dia = null; } gfRender(); },
-  gfDia: t => { const G = gfState(); const v = t.dataset.v; if (G.dia === v) G.dia = null; else { G.dia = v; G.mes = v.slice(0, 7); } gfRender(); },
+  gfDia: t => { const G = gfState(); const v = t.dataset.v; if (G.dia === v) G.dia = null; else { G.dia = v; G.mes = v.slice(0, 7); G.dow = null; } gfRender(); },
+  gfDow: t => { const G = gfState(); const v = +t.dataset.v; G.dow = G.dow === v ? null : v; G.dia = null; gfRender(); },
   gfHora: t => { const G = gfState(); const v = +t.dataset.v; G.hora = G.hora === v ? null : v; gfRender(); },
-  gfLimpiar: () => { const G = gfState(); G.mes = G.dia = G.hora = null; G.tipo = G.pago = '*'; gfRender(); },
+  gfLimpiar: () => { const G = gfState(); G.mes = G.dia = G.hora = G.dow = null; G.tipo = G.pago = '*'; gfRender(); },
   gfMeses: t => { const G = gfState(); G.meses = +t.dataset.v; gfLoad(true); },
   gfMedida: t => { gfState().medida = t.dataset.v; gfRender(); },
   gfRecargar: () => gfLoad(true),
