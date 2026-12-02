@@ -476,6 +476,12 @@ th{color:var(--brand)}
 .exbtn.sinb{border-color:#C62828;color:#C62828;margin-left:4px}
 .impbig{font:800 22px var(--f-ui);color:var(--brand);text-align:center;margin:2px 0 6px}
 .term-on{border-color:var(--brand)!important;background:#F6EEFF!important}
+.gfwrap{display:grid;gap:12px}.gfbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.gfsum{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;background:#F6EEFF;border-radius:12px;padding:10px 14px}
+.gfsum>div:first-child{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.gfsum b{font-size:16px;color:#3a1660}
+.gfk{display:flex;gap:18px;flex-wrap:wrap}.gfk span{display:grid}.gfk small{color:#6b6380;font-size:11px}.gfk b{font-size:18px}
+.gfc{padding:12px 14px}.gfc h3{margin:0 0 6px;font-size:15px}.gfc h3 small{font-weight:500;font-size:12px}
+.gfb:hover rect:last-of-type{opacity:.85}
 .exbtn{display:inline-block;margin-top:4px;padding:3px 10px;border:1px dashed var(--brand);border-radius:999px;background:none;color:var(--brand);font-size:11.5px;font-weight:700;min-height:26px}
 .ajwrap{display:grid;grid-template-columns:240px minmax(0,1fr);gap:20px;align-items:start;max-width:1040px}
 .ajnav{display:grid;gap:6px;position:sticky;top:0}
@@ -3278,16 +3284,136 @@ function reducirFoto(file) {
 }
 function pfRerender() { const el = $('#pf'); if (el) el.innerHTML = pForm(); }
 
+/* ---------------- GRÁFICOS: VENTAS POR MES, DÍA Y HORA ----------------
+   Tres gráficos conectados. Tocar un mes filtra días y horas; tocar un día filtra horas; tocar una hora
+   filtra meses y días. Usa sus propios datos (últimos 3, 6 o 12 meses), independientes del período de arriba. */
+const MESES_C = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'set', 'oct', 'nov', 'dic'];
+const MESES_L = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Setiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+const DIAS_L = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const gfMes = ts => { const d = new Date(ts); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
+const gfDia = ts => { const d = new Date(ts); return gfMes(ts) + '-' + String(d.getDate()).padStart(2, '0'); };
+const gfHoraTxt = h => (h % 12 || 12) + (h < 12 ? ' a. m.' : ' p. m.');
+function gfState() { return S.gf || (S.gf = {meses: 12, mes: null, dia: null, hora: null, tipo: '*', pago: '*', medida: 'monto', data: null, key: ''}); }
+async function gfLoad(force) {
+  const G = gfState(); const R = S.rep;
+  const ids = R.suc === '*' ? S.sucursales.map(x => x.id) : [R.suc || S.suc];
+  const t = new Date(); const desde = +new Date(t.getFullYear(), t.getMonth() - (G.meses - 1), 1);
+  const key = ids.join(',') + '|' + desde;
+  if (!force && G.data && G.key === key && Date.now() - G.cargado < 10 * 60000) return;
+  G.data = null; G.key = key; gfRender();
+  const out = [];
+  try {
+    for (const sid of ids) {
+      let desdeTs = desde;
+      for (let vuelta = 0; vuelta < 40; vuelta++) {
+        const q = await S.db.collection(sp('facturas', sid)).where('ts', '>=', desdeTs).orderBy('ts').limit(1000).get();
+        const docs = q.docs.map(d => d.data());
+        docs.forEach(f => { if (f.estado === 'emitida' && f.tipoDoc !== 'consumo' && f.pago !== 'consumo') out.push({ts: f.ts, total: +f.total || 0, tipo: f.tipo || '', pago: f.pago || '', plataforma: f.plataforma || '', numero: f.numero, cliente: f.cliente?.nombre || '', sucursal: sid}); });
+        if (docs.length < 1000) break;
+        desdeTs = docs[docs.length - 1].ts + 1;
+      }
+    }
+  } catch (e) { console.warn(e); G.data = {error: true}; return gfRender(); }
+  out.sort((a, b) => a.ts - b.ts);
+  G.data = {ventas: out, desde, ids}; G.cargado = Date.now();
+  if (G.mes && gfMes(desde) > G.mes) { G.mes = null; G.dia = null; }
+  gfRender();
+}
+function gfBase() {
+  const G = gfState(); const v = G.data?.ventas || [];
+  return v.filter(f => (G.tipo === '*' || f.tipo === G.tipo) && (G.pago === '*' || f.pago === G.pago));
+}
+const gfVal = (arr, G) => G.medida === 'cant' ? arr.length : r2(arr.reduce((a, f) => a + f.total, 0));
+function gfBarras(id, filas, sel, fmt, opts = {}) {
+  // filas: [{k, l, v, title}]; dibuja barras SVG; la seleccionada en morado fuerte, las demás claras si hay selección.
+  const W = 1000, H = 220, top = 22, bot = 26, n = Math.max(1, filas.length), gap = n > 20 ? 3 : 8;
+  const max = Math.max(1, ...filas.map(f => f.v)); const bw = (W - gap * (n - 1)) / n;
+  const bars = filas.map((f, i) => {
+    const h = Math.round((H - top - bot) * f.v / max); const x = Math.round(i * (bw + gap)); const y = H - bot - h;
+    const on = sel != null && String(sel) === String(f.k); const dim = sel != null && !on;
+    return `<g class="gfb" data-act="${id}" data-v="${esc(String(f.k))}" style="cursor:pointer"><title>${esc(f.title)}</title>
+      <rect x="${x}" y="${top}" width="${Math.max(1, Math.round(bw))}" height="${H - top - bot}" fill="transparent"/>
+      <rect x="${x}" y="${y}" width="${Math.max(1, Math.round(bw))}" height="${Math.max(f.v ? 2 : 0, h)}" rx="3" fill="${on ? '#5B1E8C' : dim ? '#D9C8EC' : '#8E5BC2'}"/>
+      ${opts.valores && f.v ? `<text x="${x + bw / 2}" y="${y - 5}" text-anchor="middle" font-size="${n > 14 ? 13 : 15}" fill="#3a1660" font-weight="700">${esc(fmt(f.v))}</text>` : ''}
+      ${(!opts.cada || i % opts.cada === 0 || on) ? `<text x="${x + bw / 2}" y="${H - 7}" text-anchor="middle" font-size="${n > 24 ? 12 : 14}" fill="${on ? '#5B1E8C' : '#6b6380'}" font-weight="${on ? 800 : 500}">${esc(f.l)}</text>` : ''}</g>`;
+  }).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" preserveAspectRatio="none" style="display:block;height:200px" role="img">${bars}</svg>`;
+}
+function gfRender(cargar) {
+  const box = $('#rBody'); if (!box || S.rep.tab !== 'graficos') return;
+  const G = gfState();
+  { const sub = $('#rSub'); if (sub) sub.textContent = `${S.rep.suc === '*' ? 'Todas las sucursales' : sucOf(S.rep.suc || S.suc).nombre} · gráficos de los últimos ${G.meses} meses`; }
+  if (cargar) gfLoad();
+  if (G.data?.error) { box.innerHTML = `<div class="empty"><b>No se pudo leer la información</b><span>Revise la conexión.</span><button class="ghost sm" data-act="gfRecargar">Reintentar</button></div>`; return; }
+  if (!G.data) { box.innerHTML = `<div class="empty">Cargando ventas de los últimos ${G.meses} meses…</div>`; return; }
+  const fmt = v => G.medida === 'cant' ? String(v).replace('.', ',') : (v >= 1e6 ? sym() + (v / 1e6).toFixed(1).replace('.', ',') + ' M' : v >= 1e3 ? sym() + Math.round(v / 1e3) + ' mil' : money(v));
+  const fmtL = v => G.medida === 'cant' ? String(v).replace('.', ',') + (v === 1 ? ' venta' : ' ventas') : money(v);
+  const base = gfBase();
+  // Meses del rango
+  const meses = []; { const d0 = new Date(G.data.desde); for (let i = 0; i < G.meses; i++) { const d = new Date(d0.getFullYear(), d0.getMonth() + i, 1); meses.push(gfMes(+d)); } }
+  const porHora = G.hora == null ? base : base.filter(f => new Date(f.ts).getHours() === +G.hora);
+  const filasMes = meses.map(m => { const arr = porHora.filter(f => gfMes(f.ts) === m); const [y, mm] = m.split('-').map(Number); const v = gfVal(arr, G); return {k: m, l: MESES_C[mm - 1] + (mm === 1 || m === meses[0] ? ' ' + String(y).slice(2) : ''), v, title: `${MESES_L[mm - 1]} ${y}: ${fmtL(v)}`}; });
+  // Días del mes elegido (o del último mes con ventas)
+  const mesDias = G.mes || [...meses].reverse().find(m => base.some(f => gfMes(f.ts) === m)) || meses[meses.length - 1];
+  const [yy, mmm] = mesDias.split('-').map(Number); const nd = new Date(yy, mmm, 0).getDate();
+  const filasDia = Array.from({length: nd}, (_, i) => { const k = mesDias + '-' + String(i + 1).padStart(2, '0'); const arr = porHora.filter(f => gfDia(f.ts) === k); const v = gfVal(arr, G); const dw = new Date(yy, mmm - 1, i + 1).getDay(); return {k, l: String(i + 1), v, title: `${DIAS_L[dw]} ${i + 1} de ${MESES_L[mmm - 1].toLowerCase()}: ${fmtL(v)}`}; });
+  // Horas: del día elegido, o promedio por día del mes elegido / de todo el rango
+  const alcance = G.dia ? base.filter(f => gfDia(f.ts) === G.dia) : G.mes ? base.filter(f => gfMes(f.ts) === G.mes) : base;
+  const nDias = G.dia ? 1 : Math.max(1, new Set(alcance.map(f => gfDia(f.ts))).size);
+  const horasCon = alcance.map(f => new Date(f.ts).getHours());
+  const h0 = Math.min(10, ...horasCon), h1 = Math.max(22, ...horasCon);
+  const filasHora = []; for (let h = h0; h <= h1; h++) { const arr = alcance.filter(f => new Date(f.ts).getHours() === h); let v = gfVal(arr, G); if (!G.dia) v = G.medida === 'cant' ? Math.round(v / nDias * 10) / 10 : r2(v / nDias); filasHora.push({k: h, l: (h % 12 || 12) + (h < 12 ? 'a' : 'p'), v, title: `${gfHoraTxt(h)}: ${fmtL(v)}${G.dia ? '' : ' (promedio por día)'}`}); }
+  // Selección actual
+  let selArr = base; if (G.mes) selArr = selArr.filter(f => gfMes(f.ts) === G.mes); if (G.dia) selArr = selArr.filter(f => gfDia(f.ts) === G.dia); if (G.hora != null) selArr = selArr.filter(f => new Date(f.ts).getHours() === +G.hora);
+  const totSel = r2(selArr.reduce((a, f) => a + f.total, 0));
+  const miga = [G.mes ? MESES_L[+G.mes.split('-')[1] - 1] + ' ' + G.mes.split('-')[0] : `Últimos ${G.meses} meses`];
+  if (G.dia) { const [a, b, c] = G.dia.split('-').map(Number); miga.push(DIAS_L[new Date(a, b - 1, c).getDay()] + ' ' + c); }
+  if (G.hora != null) miga.push(gfHoraTxt(+G.hora));
+  const filtros = G.mes || G.dia || G.hora != null || G.tipo !== '*' || G.pago !== '*';
+  const sel = (id, val, ops) => `<select class="inp" id="${id}" style="width:auto">${ops.map(([k, l]) => `<option value="${k}" ${val === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  const mt = [...MESES_L][mmm - 1];
+  box.innerHTML = `<div class="gfwrap">
+    <div class="gfbar">
+      <div class="seg sm">${[3, 6, 12].map(m => `<button data-act="gfMeses" data-v="${m}" aria-pressed="${G.meses === m}">${m} meses</button>`).join('')}</div>
+      ${sel('gfTipo', G.tipo, [['*', 'Todo tipo de orden'], ...TIPOS.map(([k, l]) => [k, l])])}
+      ${sel('gfPago', G.pago, [['*', 'Toda forma de pago'], ...PAGOS.map(([k, l]) => [k, l])])}
+      <div class="seg sm">${[['monto', 'Monto'], ['cant', 'Cantidad']].map(([k, l]) => `<button data-act="gfMedida" data-v="${k}" aria-pressed="${G.medida === k}">${l}</button>`).join('')}</div>
+      <button class="ghost sm" data-act="gfExcel">Descargar Excel</button>
+      <button class="ghost sm" data-act="gfRecargar" title="Volver a leer las ventas">↻</button>
+    </div>
+    <div class="gfsum"><div><span class="mute">Viendo</span><b>${esc(miga.join(' › '))}</b>${filtros ? `<button class="ghost sm" data-act="gfLimpiar">✕ Quitar filtros</button>` : ''}</div>
+      <div class="gfk"><span><small>Total vendido</small><b>${money(totSel)}</b></span><span><small>Ventas</small><b>${selArr.length}</b></span><span><small>Promedio por venta</small><b>${money(selArr.length ? totSel / selArr.length : 0)}</b></span></div></div>
+    <div class="card gfc"><h3>Ventas por mes${G.hora != null ? ` <small>· solo ${gfHoraTxt(+G.hora)}</small>` : ''}<small class="mute"> · toque un mes</small></h3>${gfBarras('gfMes', filasMes, G.mes, fmt, {valores: true})}</div>
+    <div class="card gfc"><h3>Ventas por día · ${esc(mt)} ${yy}${G.hora != null ? ` <small>· solo ${gfHoraTxt(+G.hora)}</small>` : ''}<small class="mute"> · toque un día</small></h3>${gfBarras('gfDia', filasDia, G.dia, fmt, {cada: 1})}</div>
+    <div class="card gfc"><h3>Ventas por hora · ${G.dia ? esc(miga[1] || '') + ' de ' + esc(mt.toLowerCase()) : G.mes ? 'promedio por día de ' + esc(mt.toLowerCase()) : `promedio por día, últimos ${G.meses} meses`}<small class="mute"> · toque una hora</small></h3>${gfBarras('gfHora', filasHora, G.hora, fmt, {valores: true})}</div>
+    <p class="note">Solo ventas vigentes: no incluye anuladas ni consumo interno. Los montos incluyen servicio y exprés.</p>
+  </div>`;
+}
+async function gfExcel() {
+  const G = gfState(); if (!G.data?.ventas) return;
+  let arr = gfBase(); if (G.mes) arr = arr.filter(f => gfMes(f.ts) === G.mes); if (G.dia) arr = arr.filter(f => gfDia(f.ts) === G.dia); if (G.hora != null) arr = arr.filter(f => new Date(f.ts).getHours() === +G.hora);
+  try {
+    const XLSX = await cargarXLSX(); const wb = XLSX.utils.book_new();
+    const porMes = {}, porDia = {}, porHora = {};
+    arr.forEach(f => { for (const [o, k] of [[porMes, gfMes(f.ts)], [porDia, gfDia(f.ts)], [porHora, new Date(f.ts).getHours()]]) { o[k] = o[k] || {n: 0, t: 0}; o[k].n++; o[k].t = r2(o[k].t + f.total); } });
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Mes', 'Ventas', 'Total'], ...Object.entries(porMes).sort().map(([k, x]) => [k, x.n, x.t])]), 'Por mes');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Día', 'Ventas', 'Total'], ...Object.entries(porDia).sort().map(([k, x]) => [k, x.n, x.t])]), 'Por día');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Hora', 'Ventas', 'Total'], ...Object.entries(porHora).sort((a, b) => a[0] - b[0]).map(([k, x]) => [gfHoraTxt(+k), x.n, x.t])]), 'Por hora');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Sucursal', 'Factura', 'Fecha', 'Hora', 'Tipo de orden', 'Forma de pago', 'Cliente', 'Total'], ...arr.map(f => [sucOf(f.sucursal).nombre, f.numero, fdate(f.ts), ftime(f.ts), tipoTxt(f.tipo, f.plataforma), PAGO_L[f.pago] || f.pago, f.cliente, f.total])]), 'Ventas');
+    XLSX.writeFile(wb, `ventas_graficos_${dstr(new Date())}.xlsx`); toast('Excel descargado.');
+  } catch (e) { console.warn(e); toast('No se pudo generar el Excel (revise el internet).'); }
+}
+
 /* ---------------- REPORTES ---------------- */
 function viewRep() {
   const R = S.rep;
   if (!esDueno() || S.sucursales.length < 2 || (R.suc !== '*' && !S.sucursales.some(x => x.id === R.suc))) R.suc = S.suc;
   main.innerHTML = `<section class="view">
     <div class="vhead"><h1>Reportes<small id="rSub"></small></h1>
-      <div class="seg sm" id="rTabs">${[['ventas', 'Ventas'], ['cajas', 'Cajas'], ['ingredientes', 'Ingredientes'], ['anuladas', 'Anuladas'], ['tiempos', 'Tiempos'], ['compras', 'Compras y gastos'], ['contador', 'Contador']].map(([k, l]) => `<button data-act="rtab" data-v="${k}" aria-pressed="${R.tab === k}">${l}</button>`).join('')}</div>
+      <div class="seg sm" id="rTabs">${[['ventas', 'Ventas'], ['cajas', 'Cajas'], ['ingredientes', 'Ingredientes'], ['anuladas', 'Anuladas'], ['tiempos', 'Tiempos'], ['compras', 'Compras y gastos'], ['contador', 'Contador'], ['graficos', '📊 Gráficos']].map(([k, l]) => `<button data-act="rtab" data-v="${k}" aria-pressed="${R.tab === k}">${l}</button>`).join('')}</div>
       ${esDueno() && S.sucursales.length > 1 ? `<select class="inp" id="rSuc" style="width:auto" aria-label="Sucursal"><option value="*" ${R.suc === '*' ? 'selected' : ''}>Todas las sucursales</option>${S.sucursales.map(x => `<option value="${esc(x.id)}" ${R.suc === x.id ? 'selected' : ''}>${esc(x.nombre)}</option>`).join('')}</select>` : ''}
       <button class="ghost sm" data-act="rcsv">Exportar CSV</button></div>
-    <div class="vhead" style="background:transparent;padding-top:10px;padding-bottom:10px">
+    <div class="vhead" id="rPerRow" style="background:transparent;padding-top:10px;padding-bottom:10px" ${R.tab === 'graficos' ? 'hidden' : ''}>
       <div class="seg sm" id="rPer">${[['hoy', 'Hoy'], ['ayer', 'Ayer'], ['7d', '7 días'], ['mes', 'Este mes'], ['rango', 'Rango']].map(([k, l]) => `<button data-act="rper" data-v="${k}" aria-pressed="${R.per === k}">${l}</button>`).join('')}</div>
       <span class="row" id="rRange" ${R.per === 'rango' ? '' : 'hidden'}><input type="date" class="inp" id="rFrom" value="${R.from}" style="width:auto"><span class="mute">a</span><input type="date" class="inp" id="rTo" value="${R.to}" style="width:auto"><button class="primary sm" data-act="rload">Ver</button></span>
     </div>
@@ -3505,7 +3631,9 @@ function repTiempos(D) {
       </tbody></table></div>${filas.length > 300 ? '<p class="note">Se muestran los 300 pedidos más recientes; el archivo exportado los trae todos.</p>' : ''}</div>`;
 }
 function renderRep() {
-  const body = $('#rBody'); const D = S.rep.data; if (!body || !D) return;
+  const body = $('#rBody'); if (body && S.rep.tab === 'graficos') { const pr = $('#rPerRow'); if (pr) pr.hidden = true; return gfRender(true); }
+  { const pr = $('#rPerRow'); if (pr) pr.hidden = false; }
+  const D = S.rep.data; if (!body || !D) return;
   const fn = {ventas: repVentas, cajas: repCajas, ingredientes: repIng, anuladas: repAnul, tiempos: repTiempos, compras: repCompras, contador: repContador}[S.rep.tab] || repVentas;
   body.innerHTML = (S.offline ? `<div class="banner" style="margin:0 0 14px">Sin conexión con la base de datos: los reportes están vacíos.</div>` : '') + fn(D) + (D.capped ? `<p class="note">El periodo tiene más de 1000 facturas; se muestran las primeras 1000. Use un rango más corto.</p>` : '');
 }
@@ -4265,7 +4393,15 @@ const ACT = {
   pfAdd: () => { const rows = pRows(); const free = Object.keys(S.inv).find(k => !rows.includes(k)); if (free) { rows.push(free); pfRerender(); } },
   pfDel: t => { const rows = pRows(); const ing = rows[+t.dataset.v]; rows.splice(+t.dataset.v, 1); PD.tamanos.forEach(s => { if (PD.receta[s]) delete PD.receta[s][ing]; }); pfRerender(); },
   pfCalc: () => { const mult = S.neg.mult || NEG_DEF.mult; pRows().forEach(ing => { const base = +PD.receta.M?.[ing] || 0; if (!base || S.inv[ing]?.unidad === 'unidad') return; ['P', 'G', 'F'].forEach(s => { PD.receta[s] = PD.receta[s] || {}; PD.receta[s][ing] = Math.round(base * (+mult[s] || 1)); }); }); pfRerender(); toast('Cantidades calculadas. Revise las cajas y ajuste a su gusto.'); },
-  rtab: t => { S.rep.tab = t.dataset.v; document.querySelectorAll('#rTabs button').forEach(b => b.setAttribute('aria-pressed', b === t)); renderRep(); },
+  gfMes: t => { const G = gfState(); const v = t.dataset.v; if (G.mes === v) { G.mes = null; G.dia = null; } else { G.mes = v; if (G.dia && !G.dia.startsWith(v)) G.dia = null; } gfRender(); },
+  gfDia: t => { const G = gfState(); const v = t.dataset.v; if (G.dia === v) G.dia = null; else { G.dia = v; G.mes = v.slice(0, 7); } gfRender(); },
+  gfHora: t => { const G = gfState(); const v = +t.dataset.v; G.hora = G.hora === v ? null : v; gfRender(); },
+  gfLimpiar: () => { const G = gfState(); G.mes = G.dia = G.hora = null; G.tipo = G.pago = '*'; gfRender(); },
+  gfMeses: t => { const G = gfState(); G.meses = +t.dataset.v; gfLoad(true); },
+  gfMedida: t => { gfState().medida = t.dataset.v; gfRender(); },
+  gfRecargar: () => gfLoad(true),
+  gfExcel: () => gfExcel(),
+  rtab: t => { const antes = S.rep.tab; S.rep.tab = t.dataset.v; document.querySelectorAll('#rTabs button').forEach(b => b.setAttribute('aria-pressed', b === t)); if (antes === 'graficos' && S.rep.tab !== 'graficos') loadRep(); else renderRep(); },
   rper: t => { S.rep.per = t.dataset.v; document.querySelectorAll('#rPer button').forEach(b => b.setAttribute('aria-pressed', b === t)); $('#rRange').hidden = S.rep.per !== 'rango'; if (S.rep.per !== 'rango') loadRep(); },
   rload: () => { const f = $('#rFrom'), g = $('#rTo'); if (f) S.rep.from = f.value || S.rep.from; if (g) S.rep.to = g.value || S.rep.to; loadRep(); },
   rcsv: () => exportCSV(),
@@ -4331,6 +4467,8 @@ document.addEventListener('input', e => {
   if (id === 'tkNit') S.cliente.nit = t.value;
   else if (id === 'tkNom') S.cliente.nombre = t.value;
   else if (id === 'tkNomC') S.nomC = t.value;
+  else if (id === 'gfTipo') { gfState().tipo = t.value; gfRender(); }
+  else if (id === 'gfPago') { gfState().pago = t.value; gfRender(); }
   else if (id === 'exMonto') { (S.exp = S.exp || EXP_DEF()).monto = t.value; updateTotals(); }
   else if (id === 'exTel') (S.exp = S.exp || EXP_DEF()).tel = t.value;
   else if (id === 'exDir') (S.exp = S.exp || EXP_DEF()).dir = t.value;
